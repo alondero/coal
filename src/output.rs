@@ -21,6 +21,13 @@ pub struct Output {
     /// Artwork file paths written (add) or filenames (dry run add) —
     /// always empty for `remove`, which deletes rather than writes.
     pub artwork_written: Vec<String>,
+    /// Non-fatal problems from this run (e.g. an artwork asset that
+    /// failed to download) — `add`/`remove` still report `status:
+    /// "success"` if the shortcut itself was written/removed, but a
+    /// caller scripting off exit code alone would otherwise have no
+    /// signal that something didn't fully complete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Output {
@@ -48,6 +55,9 @@ impl Output {
         }
         if !self.artwork_written.is_empty() {
             line.push_str(&format!(" artwork={}", self.artwork_written.len()));
+        }
+        if !self.warnings.is_empty() {
+            line.push_str(&format!(" warnings={}", self.warnings.len()));
         }
         println!("{line}");
     }

@@ -84,6 +84,7 @@ pub async fn add(
             steam_users: install.user_ids.clone(),
             shortcuts_written,
             artwork_written: planned_artwork.iter().map(|p| p.filename.clone()).collect(),
+            warnings: Vec::new(),
         });
     }
 
@@ -92,7 +93,7 @@ pub async fn add(
         process.shutdown(&install.path)?;
     }
 
-    let downloaded = download_all(sgdb, &planned_artwork).await;
+    let (fetched_artwork, warnings) = download_all(sgdb, planned_artwork).await;
 
     let mut shortcuts_written = Vec::new();
     let mut artwork_written = Vec::new();
@@ -111,11 +112,9 @@ pub async fn add(
         shortcuts_written.push(shortcuts_path.display().to_string());
 
         let grid_dir = config_dir.join("grid");
-        for (planned, bytes) in planned_artwork.iter().zip(downloaded.iter()) {
-            if let Some(bytes) = bytes {
-                sgdb::save_to_grid_dir(&grid_dir, &planned.filename, bytes)?;
-                artwork_written.push(grid_dir.join(&planned.filename).display().to_string());
-            }
+        for (filename, bytes) in &fetched_artwork {
+            sgdb::save_to_grid_dir(&grid_dir, filename, bytes)?;
+            artwork_written.push(grid_dir.join(filename).display().to_string());
         }
     }
 
@@ -132,6 +131,7 @@ pub async fn add(
         steam_users: install.user_ids.clone(),
         shortcuts_written,
         artwork_written,
+        warnings,
     })
 }
 
@@ -168,6 +168,7 @@ pub async fn remove(
             steam_users: affected,
             shortcuts_written: Vec::new(),
             artwork_written: Vec::new(),
+            warnings: Vec::new(),
         });
     }
 
@@ -227,6 +228,7 @@ pub async fn remove(
         steam_users: removed_from,
         shortcuts_written: Vec::new(),
         artwork_written: Vec::new(),
+        warnings: Vec::new(),
     })
 }
 
@@ -281,15 +283,24 @@ async fn select_artwork(
 }
 
 /// Download every planned asset, in order. A single failed download
-/// doesn't abort the whole `add` — `None` marks the ones that failed so
-/// the rest still get written; the artwork step is best-effort relative
-/// to the shortcut itself actually existing.
-async fn download_all(sgdb: &sgdb::Client, planned: &[PlannedArtwork]) -> Vec<Option<Vec<u8>>> {
-    let mut out = Vec::with_capacity(planned.len());
+/// doesn't abort the whole `add` — the artwork step is best-effort
+/// relative to the shortcut itself actually existing — but the failure
+/// is recorded as a warning rather than silently dropped, so a caller
+/// scripting off exit code + `--json` still sees that something didn't
+/// fully complete.
+async fn download_all(
+    sgdb: &sgdb::Client,
+    planned: Vec<PlannedArtwork>,
+) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let mut fetched = Vec::new();
+    let mut warnings = Vec::new();
     for p in planned {
-        out.push(sgdb.download(&p.asset).await.ok());
+        match sgdb.download(&p.asset).await {
+            Ok(bytes) => fetched.push((p.filename, bytes)),
+            Err(e) => warnings.push(format!("failed to download {}: {e}", p.filename)),
+        }
     }
-    out
+    (fetched, warnings)
 }
 
 fn load_shortcuts(path: &std::path::Path) -> Result<ShortcutsFile, AppError> {

@@ -155,6 +155,92 @@ async fn add_writes_shortcut_and_downloads_artwork() {
 }
 
 #[tokio::test]
+async fn add_reports_a_warning_when_one_asset_fails_to_download() {
+    let dir = steam_dir();
+    let exe = write_exe(dir.path(), "mygame.exe");
+    let server = MockServer::start().await;
+    let game_id = 42u64;
+
+    Mock::given(method("GET"))
+        .and(path("/search/autocomplete/mygame"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "data": [{"id": game_id, "name": "My Game"}]
+        })))
+        .mount(&server)
+        .await;
+
+    // Grid asset URL is broken (500) -- the shortcut should still be
+    // written, but the failure must surface as a warning.
+    Mock::given(method("GET"))
+        .and(path(format!("/grids/game/{game_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "data": [{"id": 1, "score": 10, "url": format!("{}/broken.png", server.uri()), "mime": "image/png"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/broken.png"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("/heroes/game/{game_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "success": true,
+            "data": [{"id": 2, "score": 5, "url": format!("{}/hero.png", server.uri()), "mime": "image/png"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/hero.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![2u8; 16]))
+        .mount(&server)
+        .await;
+    for kind in ["logos", "icons"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{kind}/game/{game_id}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"success": true, "data": []})),
+            )
+            .mount(&server)
+            .await;
+    }
+
+    let output = coal()
+        .args([
+            "add",
+            exe.to_str().unwrap(),
+            "--steam-dir",
+            dir.path().to_str().unwrap(),
+            "--sgdb-key",
+            "test-key",
+            "--json",
+        ])
+        .env("COAL_SGDB_BASE_URL", server.uri())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "a single failed asset must not fail the whole add; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout["status"], "success");
+    assert_eq!(
+        stdout["artwork_written"].as_array().unwrap().len(),
+        1,
+        "only the hero asset should have been saved"
+    );
+    assert_eq!(stdout["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn add_dry_run_writes_nothing() {
     let dir = steam_dir();
     let exe = write_exe(dir.path(), "mygame.exe");
