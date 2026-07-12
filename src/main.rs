@@ -1,3 +1,4 @@
+mod appid;
 mod cli;
 mod commands;
 mod error;
