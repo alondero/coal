@@ -111,17 +111,7 @@ pub async fn add(
             args.launch_options.as_deref(),
             &args.tags,
         );
-        let backup_path = match backup::backup_vdf_file(&shortcuts_path) {
-            Ok(Some(p)) => Some(p),
-            Ok(None) => None,
-            Err(e) => {
-                // Best-effort: a backup failure must not block a
-                // legitimate mutation, but the user should still see
-                // it -- same shape as the artwork-download warnings.
-                warnings.push(format!("backup failed for {}: {e}", shortcuts_path.display()));
-                None
-            }
-        };
+        let backup_path = try_backup(&shortcuts_path, &mut warnings);
         write_file(&shortcuts_path, &file.to_bytes())?;
         shortcuts_written.push(shortcuts_path.display().to_string());
         if let Some(p) = backup_path {
@@ -219,14 +209,7 @@ pub async fn remove(
         };
 
         if removed {
-            let backup_path = match backup::backup_vdf_file(&path) {
-                Ok(Some(p)) => Some(p),
-                Ok(None) => None,
-                Err(e) => {
-                    warnings.push(format!("backup failed for {}: {e}", path.display()));
-                    None
-                }
-            };
+            let backup_path = try_backup(&path, &mut warnings);
             write_file(&path, &file.to_bytes())?;
             if let Some(p) = backup_path {
                 backups_written.push(p.display().to_string());
@@ -355,6 +338,20 @@ fn write_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), AppError> {
     }
     std::fs::write(path, bytes)
         .map_err(|e| AppError::Unexpected(format!("failed to write {}: {e}", path.display())))
+}
+
+/// Run `backup_vdf_file` for `path`, pushing a warning on failure
+/// rather than aborting — same best-effort shape as `download_all`.
+/// Returns the backup path on success, `None` if there was nothing
+/// to back up (fresh install), or `None` after a recorded failure.
+fn try_backup(path: &std::path::Path, warnings: &mut Vec<String>) -> Option<std::path::PathBuf> {
+    match backup::backup_vdf_file(path) {
+        Ok(maybe_path) => maybe_path,
+        Err(e) => {
+            warnings.push(format!("backup failed for {}: {e}", path.display()));
+            None
+        }
+    }
 }
 
 /// Best-effort delete of every filename convention an appid could have
