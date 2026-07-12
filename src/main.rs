@@ -3,7 +3,9 @@ mod commands;
 mod error;
 mod exit_code;
 mod output;
+mod shortcuts;
 mod steam;
+mod vdf;
 
 use clap::Parser;
 

@@ -3,7 +3,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "coal", version, about = "Headlessly manage a single non-Steam shortcut, artwork included.")]
+#[command(
+    name = "coal",
+    version,
+    about = "Headlessly manage a single non-Steam shortcut, artwork included."
+)]
 pub struct Cli {
     /// Emit machine-parseable JSON instead of human-readable text.
     #[arg(long, global = true)]

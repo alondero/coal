@@ -64,8 +64,8 @@ fn find_user_ids(steam_path: &Path) -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn detect_install_path() -> Option<PathBuf> {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("SOFTWARE\\Valve\\Steam")
         && let Ok(path) = key.get_value::<String, _>("SteamPath")

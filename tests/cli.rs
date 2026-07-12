@@ -34,7 +34,10 @@ fn add_name_override_takes_precedence_over_exe_stem() {
 
 #[test]
 fn remove_requires_name_or_appid() {
-    let output = coal().args(["remove"]).output().expect("failed to run coal");
+    let output = coal()
+        .args(["remove"])
+        .output()
+        .expect("failed to run coal");
 
     assert_eq!(output.status.code(), Some(2));
 }
