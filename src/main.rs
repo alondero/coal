@@ -3,6 +3,7 @@ mod commands;
 mod error;
 mod exit_code;
 mod output;
+mod steam;
 
 use clap::Parser;
 
@@ -13,10 +14,10 @@ use error::AppError;
 async fn main() {
     let cli = Cli::parse();
 
-    let result = match &cli.command {
-        Command::Add(args) => commands::add(args, cli.dry_run),
-        Command::Remove(args) => commands::remove(args, cli.dry_run),
-    };
+    let result = steam::resolve(cli.steam_dir.as_deref()).and_then(|install| match &cli.command {
+        Command::Add(args) => commands::add(args, cli.dry_run, &install),
+        Command::Remove(args) => commands::remove(args, cli.dry_run, &install),
+    });
 
     match result {
         Ok(output) => {

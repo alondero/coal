@@ -15,6 +15,7 @@ pub struct Output {
     pub appid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<bool>,
+    pub steam_users: Vec<String>,
 }
 
 impl Output {
@@ -36,6 +37,9 @@ impl Output {
         }
         if self.dry_run == Some(true) {
             line.push_str(" (dry-run)");
+        }
+        if !self.steam_users.is_empty() {
+            line.push_str(&format!(" users={}", self.steam_users.join(",")));
         }
         println!("{line}");
     }
