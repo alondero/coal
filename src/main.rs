@@ -4,6 +4,7 @@ mod commands;
 mod error;
 mod exit_code;
 mod output;
+mod sgdb;
 mod shortcuts;
 mod steam;
 mod vdf;
