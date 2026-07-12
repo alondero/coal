@@ -8,14 +8,19 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct Output {
     pub action: &'static str,
+    /// "success" | "dry-run"
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dry_run: Option<bool>,
+    pub dry_run: bool,
     pub steam_users: Vec<String>,
+    /// `shortcuts.vdf` paths written (or that would be written, on a dry run).
+    pub shortcuts_written: Vec<String>,
+    /// Artwork file paths written (add) or filenames (dry run add) —
+    /// always empty for `remove`, which deletes rather than writes.
+    pub artwork_written: Vec<String>,
 }
 
 impl Output {
@@ -35,11 +40,14 @@ impl Output {
         if let Some(appid) = self.appid {
             line.push_str(&format!(" appid={appid}"));
         }
-        if self.dry_run == Some(true) {
-            line.push_str(" (dry-run)");
-        }
         if !self.steam_users.is_empty() {
             line.push_str(&format!(" users={}", self.steam_users.join(",")));
+        }
+        if !self.shortcuts_written.is_empty() {
+            line.push_str(&format!(" shortcuts={}", self.shortcuts_written.len()));
+        }
+        if !self.artwork_written.is_empty() {
+            line.push_str(&format!(" artwork={}", self.artwork_written.len()));
         }
         println!("{line}");
     }

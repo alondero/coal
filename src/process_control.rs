@@ -27,6 +27,57 @@ const PROCESS_NAME: &str = "steam.exe";
 #[cfg(not(target_os = "windows"))]
 const PROCESS_NAME: &str = "steam";
 
+/// Seam for [`crate::commands`] to depend on process control through,
+/// so integration tests can substitute a fake that never touches a real
+/// OS process (see the module-level doc comment for why that matters).
+pub trait SteamProcessControl {
+    fn is_running(&self) -> bool;
+    fn shutdown(&self, steam_path: &Path) -> Result<(), AppError>;
+    fn restart(&self, steam_path: &Path) -> Result<(), AppError>;
+}
+
+pub struct RealProcessControl;
+
+/// Always reports Steam as not running, and never actually spawns
+/// anything. Exists solely so black-box binary tests (`tests/cli.rs`)
+/// can't ever trip real shutdown/restart logic — this was **not**
+/// theoretical: development on this map was done on a machine with a
+/// real Steam client actually running (confirmed via `tasklist`), so
+/// `RealProcessControl` in an automated test would have hit the "Steam
+/// is running" gate, and a test that added `--restart` to get past it
+/// would have genuinely shut down and relaunched the developer's Steam
+/// session. `main.rs` swaps this in only when the test-only
+/// `COAL_TEST_FAKE_STEAM_NOT_RUNNING` env var is set.
+pub struct FakeSteamNotRunning;
+
+impl SteamProcessControl for FakeSteamNotRunning {
+    fn is_running(&self) -> bool {
+        false
+    }
+
+    fn shutdown(&self, _steam_path: &Path) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn restart(&self, _steam_path: &Path) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+impl SteamProcessControl for RealProcessControl {
+    fn is_running(&self) -> bool {
+        is_steam_running()
+    }
+
+    fn shutdown(&self, steam_path: &Path) -> Result<(), AppError> {
+        shutdown(steam_path)
+    }
+
+    fn restart(&self, steam_path: &Path) -> Result<(), AppError> {
+        restart(steam_path)
+    }
+}
+
 pub fn is_steam_running() -> bool {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);

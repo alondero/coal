@@ -50,10 +50,26 @@ impl ShortcutsFile {
             .collect()
     }
 
+    /// The `appid` of the entry with this exact `appname`, if any.
+    pub fn find_appid_by_name(&self, name: &str) -> Option<u32> {
+        self.shortcuts()
+            .iter()
+            .find(|(_, v)| field_string(v, FIELD_APPNAME).is_some_and(|n| n == name))
+            .and_then(|(_, v)| field_appid(v))
+    }
+
     /// Insert a new shortcut for `appid`, or update `exe`/`appname`/
-    /// `launchoptions` on the existing entry (leaving every other field
-    /// untouched) if one already matches `appid`.
-    pub fn upsert(&mut self, appid: u32, exe: &str, name: &str, launch_options: Option<&str>) {
+    /// `launchoptions`/`tags` on the existing entry (leaving every other
+    /// field untouched) if one already matches `appid`. `tags`, when
+    /// given, replaces the entry's `tags` object entirely.
+    pub fn upsert(
+        &mut self,
+        appid: u32,
+        exe: &str,
+        name: &str,
+        launch_options: Option<&str>,
+        tags: &[String],
+    ) {
         let entries = self.shortcuts_mut();
         if let Some((_, entry)) = entries
             .iter_mut()
@@ -64,11 +80,18 @@ impl ShortcutsFile {
             if let Some(opts) = launch_options {
                 set_string_field(entry, FIELD_LAUNCH_OPTIONS, opts);
             }
+            if !tags.is_empty() {
+                set_tags_field(entry, tags);
+            }
             return;
         }
 
         let index = entries.len().to_string();
-        entries.push((index, new_shortcut(appid, exe, name, launch_options)));
+        let mut shortcut = new_shortcut(appid, exe, name, launch_options);
+        if !tags.is_empty() {
+            set_tags_field(&mut shortcut, tags);
+        }
+        entries.push((index, shortcut));
     }
 
     /// Remove the entry matching `appid`. Returns whether anything was removed.
@@ -178,6 +201,28 @@ fn set_string_field(entry: &mut Value, key: &str, value: &str) {
     }
 }
 
+/// Replace the entry's `tags` object with an index-keyed list of
+/// strings (`{"0": "Action", "1": "Indie", ...}`), Steam's convention.
+fn set_tags_field(entry: &mut Value, tags: &[String]) {
+    let Value::Object(fields) = entry else {
+        return;
+    };
+    let tags_value = Value::Object(
+        tags.iter()
+            .enumerate()
+            .map(|(i, t)| (i.to_string(), Value::Str(t.clone())))
+            .collect(),
+    );
+    if let Some((_, v)) = fields
+        .iter_mut()
+        .find(|(k, _)| k.eq_ignore_ascii_case("tags"))
+    {
+        *v = tags_value;
+    } else {
+        fields.push(("tags".to_string(), tags_value));
+    }
+}
+
 fn new_shortcut(appid: u32, exe: &str, name: &str, launch_options: Option<&str>) -> Value {
     Value::Object(vec![
         (FIELD_APPID.into(), Value::Int32(appid as i32)),
@@ -216,8 +261,8 @@ mod tests {
     #[test]
     fn upsert_appends_new_entry_with_sequential_index() {
         let mut file = ShortcutsFile::empty();
-        file.upsert(111, "/games/a.exe", "Game A", None);
-        file.upsert(222, "/games/b.exe", "Game B", Some("--fullscreen"));
+        file.upsert(111, "/games/a.exe", "Game A", None, &[]);
+        file.upsert(222, "/games/b.exe", "Game B", Some("--fullscreen"), &[]);
 
         assert_eq!(shortcut_names(&file), vec!["Game A", "Game B"]);
         assert_eq!(file.find_appids(), vec![111, 222]);
@@ -226,7 +271,7 @@ mod tests {
     #[test]
     fn upsert_updates_matching_appid_in_place_and_preserves_other_fields() {
         let mut file = ShortcutsFile::empty();
-        file.upsert(111, "/games/a.exe", "Game A", None);
+        file.upsert(111, "/games/a.exe", "Game A", None, &[]);
 
         // Simulate a user-set field we must not clobber.
         let entries = file.shortcuts_mut();
@@ -239,6 +284,7 @@ mod tests {
             "/games/a-renamed.exe",
             "Game A Renamed",
             Some("--windowed"),
+            &[],
         );
 
         assert_eq!(shortcut_names(&file), vec!["Game A Renamed"]);
@@ -260,9 +306,9 @@ mod tests {
     #[test]
     fn remove_by_appid_deletes_and_reindexes() {
         let mut file = ShortcutsFile::empty();
-        file.upsert(111, "/a.exe", "A", None);
-        file.upsert(222, "/b.exe", "B", None);
-        file.upsert(333, "/c.exe", "C", None);
+        file.upsert(111, "/a.exe", "A", None, &[]);
+        file.upsert(222, "/b.exe", "B", None, &[]);
+        file.upsert(333, "/c.exe", "C", None, &[]);
 
         assert!(file.remove_by_appid(222));
         assert_eq!(shortcut_names(&file), vec!["A", "C"]);
@@ -274,7 +320,7 @@ mod tests {
     #[test]
     fn remove_by_name_deletes_matching_entry() {
         let mut file = ShortcutsFile::empty();
-        file.upsert(111, "/a.exe", "A", None);
+        file.upsert(111, "/a.exe", "A", None, &[]);
 
         assert!(file.remove_by_name("A"));
         assert!(shortcut_names(&file).is_empty());
@@ -290,7 +336,7 @@ mod tests {
     #[test]
     fn round_trips_through_bytes() {
         let mut file = ShortcutsFile::empty();
-        file.upsert(111, "/a.exe", "A", Some("--x"));
+        file.upsert(111, "/a.exe", "A", Some("--x"), &[]);
 
         let bytes = file.to_bytes();
         let reloaded = ShortcutsFile::parse(&bytes).unwrap();
@@ -305,7 +351,39 @@ mod tests {
         let mut file = ShortcutsFile::parse(&bytes).unwrap();
 
         assert!(file.find_appids().is_empty());
-        file.upsert(1, "/a.exe", "A", None);
+        file.upsert(1, "/a.exe", "A", None, &[]);
         assert_eq!(file.find_appids(), vec![1]);
+    }
+
+    #[test]
+    fn upsert_sets_tags_as_an_index_keyed_object() {
+        let mut file = ShortcutsFile::empty();
+        let tags = vec!["Action".to_string(), "Indie".to_string()];
+        file.upsert(1, "/a.exe", "A", None, &tags);
+
+        let entries = file.shortcuts_mut();
+        let Value::Object(fields) = &entries[0].1 else {
+            unreachable!()
+        };
+        let Value::Object(tag_fields) = &fields.iter().find(|(k, _)| k == "tags").unwrap().1 else {
+            unreachable!()
+        };
+        assert_eq!(
+            tag_fields,
+            &vec![
+                ("0".to_string(), Value::Str("Action".to_string())),
+                ("1".to_string(), Value::Str("Indie".to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn find_appid_by_name_looks_up_across_entries() {
+        let mut file = ShortcutsFile::empty();
+        file.upsert(111, "/a.exe", "A", None, &[]);
+        file.upsert(222, "/b.exe", "B", None, &[]);
+
+        assert_eq!(file.find_appid_by_name("B"), Some(222));
+        assert_eq!(file.find_appid_by_name("nope"), None);
     }
 }
