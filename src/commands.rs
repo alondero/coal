@@ -8,6 +8,7 @@
 //! local mock server instead of the real SteamGridDB API.
 
 use crate::appid::{self, ArtworkKind};
+use crate::backup;
 use crate::cli::{AddArgs, RemoveArgs};
 use crate::error::AppError;
 use crate::output::Output;
@@ -84,6 +85,7 @@ pub async fn add(
             steam_users: install.user_ids.clone(),
             shortcuts_written,
             artwork_written: planned_artwork.iter().map(|p| p.filename.clone()).collect(),
+            backups_written: Vec::new(),
             warnings: Vec::new(),
         });
     }
@@ -93,10 +95,11 @@ pub async fn add(
         process.shutdown(&install.path)?;
     }
 
-    let (fetched_artwork, warnings) = download_all(sgdb, planned_artwork).await;
+    let (fetched_artwork, mut warnings) = download_all(sgdb, planned_artwork).await;
 
     let mut shortcuts_written = Vec::new();
     let mut artwork_written = Vec::new();
+    let mut backups_written = Vec::new();
     for user_id in &install.user_ids {
         let config_dir = install.user_config_dir(user_id);
         let shortcuts_path = config_dir.join("shortcuts.vdf");
@@ -108,8 +111,22 @@ pub async fn add(
             args.launch_options.as_deref(),
             &args.tags,
         );
+        let backup_path = match backup::backup_vdf_file(&shortcuts_path) {
+            Ok(Some(p)) => Some(p),
+            Ok(None) => None,
+            Err(e) => {
+                // Best-effort: a backup failure must not block a
+                // legitimate mutation, but the user should still see
+                // it -- same shape as the artwork-download warnings.
+                warnings.push(format!("backup failed for {}: {e}", shortcuts_path.display()));
+                None
+            }
+        };
         write_file(&shortcuts_path, &file.to_bytes())?;
         shortcuts_written.push(shortcuts_path.display().to_string());
+        if let Some(p) = backup_path {
+            backups_written.push(p.display().to_string());
+        }
 
         let grid_dir = config_dir.join("grid");
         for (filename, bytes) in &fetched_artwork {
@@ -131,6 +148,7 @@ pub async fn add(
         steam_users: install.user_ids.clone(),
         shortcuts_written,
         artwork_written,
+        backups_written,
         warnings,
     })
 }
@@ -168,6 +186,7 @@ pub async fn remove(
             steam_users: affected,
             shortcuts_written: Vec::new(),
             artwork_written: Vec::new(),
+            backups_written: Vec::new(),
             warnings: Vec::new(),
         });
     }
@@ -178,6 +197,8 @@ pub async fn remove(
     }
 
     let mut removed_from = Vec::new();
+    let mut backups_written = Vec::new();
+    let mut warnings = Vec::new();
     for user_id in &install.user_ids {
         let path = install.user_config_dir(user_id).join("shortcuts.vdf");
         let Ok(bytes) = std::fs::read(&path) else {
@@ -198,7 +219,18 @@ pub async fn remove(
         };
 
         if removed {
+            let backup_path = match backup::backup_vdf_file(&path) {
+                Ok(Some(p)) => Some(p),
+                Ok(None) => None,
+                Err(e) => {
+                    warnings.push(format!("backup failed for {}: {e}", path.display()));
+                    None
+                }
+            };
             write_file(&path, &file.to_bytes())?;
+            if let Some(p) = backup_path {
+                backups_written.push(p.display().to_string());
+            }
             if let Some(id) = target_appid {
                 remove_artwork(
                     &install.user_config_dir(user_id).join("grid"),
@@ -228,7 +260,8 @@ pub async fn remove(
         steam_users: removed_from,
         shortcuts_written: Vec::new(),
         artwork_written: Vec::new(),
-        warnings: Vec::new(),
+        backups_written,
+        warnings,
     })
 }
 

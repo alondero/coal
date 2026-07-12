@@ -21,6 +21,13 @@ pub struct Output {
     /// Artwork file paths written (add) or filenames (dry run add) —
     /// always empty for `remove`, which deletes rather than writes.
     pub artwork_written: Vec<String>,
+    /// Paths of `shortcuts.vdf.bak` files produced by a real (non-dry)
+    /// run. Each non-empty entry is the rollback snapshot taken
+    /// immediately before the corresponding `shortcuts.vdf` write —
+    /// `Ok(None)` from the backup helper (e.g. fresh install with no
+    /// prior `shortcuts.vdf`) does not contribute an entry. Empty on
+    /// dry-runs (nothing was written, so nothing needs rolling back).
+    pub backups_written: Vec<String>,
     /// Non-fatal problems from this run (e.g. an artwork asset that
     /// failed to download) — `add`/`remove` still report `status:
     /// "success"` if the shortcut itself was written/removed, but a
@@ -55,6 +62,9 @@ impl Output {
         }
         if !self.artwork_written.is_empty() {
             line.push_str(&format!(" artwork={}", self.artwork_written.len()));
+        }
+        if !self.backups_written.is_empty() {
+            line.push_str(&format!(" backups={}", self.backups_written.len()));
         }
         if !self.warnings.is_empty() {
             line.push_str(&format!(" warnings={}", self.warnings.len()));

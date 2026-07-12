@@ -454,3 +454,159 @@ fn remove_no_matching_shortcut_exits_2() {
 
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[tokio::test]
+async fn add_writes_a_rolling_bak_of_shortcuts_vdf() {
+    // Pre-populate shortcuts.vdf with a *valid* (parseable) sentinel so
+    // the backup captures *this* state, not whatever the tool just
+    // wrote. (Garbage bytes would be rejected by the VDF parser before
+    // backup ever runs, masking the real failure mode we're testing.)
+    //
+    // 13 bytes — what `ShortcutsFile::empty()` serialises to: outer
+    // TYPE_OBJECT, key "shortcuts", inner TYPE_OBJECT (no fields), and
+    // the two trailing TYPE_END bytes our writer emits.
+    const EMPTY_VDF: &[u8] = &[
+        0x00, b's', b'h', b'o', b'r', b't', b'c', b'u', b't', b's', 0x00, 0x08, 0x08,
+    ];
+
+    let dir = steam_dir();
+    let config_dir = dir.path().join("userdata").join("1").join("config");
+    let shortcuts_path = config_dir.join("shortcuts.vdf");
+    let backup_path = config_dir.join("shortcuts.vdf.bak");
+    std::fs::write(&shortcuts_path, EMPTY_VDF).unwrap();
+
+    let exe = write_exe(dir.path(), "mygame.exe");
+    let server = mock_sgdb_single_match("mygame", 42).await;
+
+    let output = coal()
+        .args([
+            "add",
+            exe.to_str().unwrap(),
+            "--steam-dir",
+            dir.path().to_str().unwrap(),
+            "--sgdb-key",
+            "test-key",
+            "--json",
+        ])
+        .env("COAL_SGDB_BASE_URL", server.uri())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_eq!(
+        std::fs::read(&backup_path).unwrap(),
+        EMPTY_VDF,
+        ".bak must capture the pre-mutation bytes, not the post-write bytes"
+    );
+    let live_bytes = std::fs::read(&shortcuts_path).unwrap();
+    assert_ne!(
+        live_bytes, EMPTY_VDF,
+        "the live file should have moved past the empty sentinel"
+    );
+    assert!(
+        String::from_utf8_lossy(&live_bytes).contains("mygame"),
+        "the live file should now contain the new shortcut"
+    );
+
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        stdout["backups_written"].as_array().unwrap()[0],
+        backup_path.display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn add_then_remove_leaves_bak_with_pre_remove_contents() {
+    let dir = steam_dir();
+    let exe = write_exe(dir.path(), "mygame.exe");
+    let server = mock_sgdb_single_match("mygame", 42).await;
+    let config_dir = dir.path().join("userdata").join("1").join("config");
+    let shortcuts_path = config_dir.join("shortcuts.vdf");
+    let backup_path = config_dir.join("shortcuts.vdf.bak");
+
+    let add_output = coal()
+        .args([
+            "add",
+            exe.to_str().unwrap(),
+            "--steam-dir",
+            dir.path().to_str().unwrap(),
+            "--sgdb-key",
+            "test-key",
+        ])
+        .env("COAL_SGDB_BASE_URL", server.uri())
+        .output()
+        .unwrap();
+    assert!(add_output.status.success());
+    // Snapshot the post-add content -- this is what the *remove*-time
+    // backup must preserve.
+    let post_add_bytes = std::fs::read(&shortcuts_path).unwrap();
+
+    let remove_output = coal()
+        .args([
+            "remove",
+            "--name",
+            "mygame",
+            "--steam-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        remove_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&remove_output.stderr)
+    );
+
+    assert_eq!(
+        std::fs::read(&backup_path).unwrap(),
+        post_add_bytes,
+        "after remove, .bak must contain the pre-remove (== post-add) bytes"
+    );
+
+    let stdout: serde_json::Value = serde_json::from_slice(&remove_output.stdout).unwrap();
+    assert_eq!(
+        stdout["backups_written"].as_array().unwrap()[0],
+        backup_path.display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn dry_run_does_not_create_a_backup() {
+    let dir = steam_dir();
+    let shortcuts_path = dir.path().join("userdata/1/config/shortcuts.vdf");
+    std::fs::write(&shortcuts_path, b"PRE-DRYRUN").unwrap();
+    let exe = write_exe(dir.path(), "mygame.exe");
+    let server = mock_sgdb_single_match("mygame", 42).await;
+
+    let output = coal()
+        .args([
+            "add",
+            exe.to_str().unwrap(),
+            "--steam-dir",
+            dir.path().to_str().unwrap(),
+            "--sgdb-key",
+            "test-key",
+            "--dry-run",
+            "--json",
+        ])
+        .env("COAL_SGDB_BASE_URL", server.uri())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let backup = dir.path().join("userdata/1/config/shortcuts.vdf.bak");
+    assert!(
+        !backup.exists(),
+        "dry-run must not produce a .bak (it wrote nothing, so there's nothing to roll back to)"
+    );
+    assert_eq!(
+        std::fs::read(&shortcuts_path).unwrap(),
+        b"PRE-DRYRUN",
+        "the live file must be untouched on dry-run"
+    );
+}
