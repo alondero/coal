@@ -97,8 +97,7 @@ jobs:
           CHANGELOG: ${{ inputs.changelog }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          printf '%s
-' "$CHANGELOG" > notes.md
+          printf '%s\n' "$CHANGELOG" > notes.md
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
           gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"             --title "Coal $TAG" --notes-file notes.md "${extra[@]}"
