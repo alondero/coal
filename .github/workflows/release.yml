@@ -34,9 +34,15 @@ jobs:
             echo "::error::Release $TAG already exists"
             exit 1
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "::error::Git tag $TAG already exists. Choose a new tag so source and assets match."
-            exit 1
+          existing=""
+          if existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null); then
+            if [ "$existing" != "$GITHUB_SHA" ]; then
+              echo "::error::Git tag $TAG already exists at $existing, not this commit. Choose a new tag."
+              exit 1
+            fi
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+            echo "Created tag $TAG at $GITHUB_SHA"
           fi
 
   build:
