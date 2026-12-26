@@ -34,15 +34,15 @@ jobs:
             echo "::error::Release $TAG already exists"
             exit 1
           fi
-          existing=""
-          if existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null); then
-            if [ "$existing" != "$GITHUB_SHA" ]; then
-              echo "::error::Git tag $TAG already exists at $existing, not this commit. Choose a new tag."
+          if object_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.type 2>/dev/null); then
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            if [ "$object_type" = "tag" ]; then
+              object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .object.sha)
+            fi
+            if [ "$object_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Git tag $TAG already exists at $object_sha, not this commit. Choose a new tag."
               exit 1
             fi
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
-            echo "Created tag $TAG at $GITHUB_SHA"
           fi
 
   build:
@@ -103,6 +103,18 @@ jobs:
           CHANGELOG: ${{ inputs.changelog }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          if object_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.type 2>/dev/null); then
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            if [ "$object_type" = "tag" ]; then
+              object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .object.sha)
+            fi
+            if [ "$object_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Git tag $TAG points at $object_sha, not this commit. Refusing to publish these assets."
+              exit 1
+            fi
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
           printf '%s\n' "$CHANGELOG" > notes.md
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
