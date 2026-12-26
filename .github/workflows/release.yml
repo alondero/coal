@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create (for example v0.1.0)"
+        required: true
+      changelog:
+        description: "What changed, for the release notes"
+        required: true
+      prerelease:
+        description: "Mark the release as a pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate the release tag
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag must look like v0.1.0"
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists"
+            exit 1
+          fi
+          if object_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.type 2>/dev/null); then
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            if [ "$object_type" = "tag" ]; then
+              object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .object.sha)
+            fi
+            if [ "$object_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Git tag $TAG already exists at $object_sha, not this commit. Choose a new tag."
+              exit 1
+            fi
+          fi
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-latest
+            name: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          rm -rf stage dist
+          mkdir stage dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/coal.exe stage/
+            archive="dist/coal-$TAG-windows-x64"
+          else
+            cp target/release/coal stage/
+            chmod +x stage/coal
+            archive="dist/coal-$TAG-linux-x64"
+          fi
+          python -c "import os,shutil; shutil.make_archive('$archive','zip' if os.name=='nt' else 'gztar','stage')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CHANGELOG: ${{ inputs.changelog }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if object_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.type 2>/dev/null); then
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            if [ "$object_type" = "tag" ]; then
+              object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq .object.sha)
+            fi
+            if [ "$object_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Git tag $TAG points at $object_sha, not this commit. Refusing to publish these assets."
+              exit 1
+            fi
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+          printf '%s\n' "$CHANGELOG" > notes.md
+          extra=()
+          if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); else extra+=(--latest); fi
+          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"             --title "Coal $TAG" --notes-file notes.md "${extra[@]}"
